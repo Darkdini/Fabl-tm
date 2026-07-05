@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#1a130b">
+<title>Третий мир: Война Королей</title>
+<link rel="icon" href="assets/ico.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<!-- Экран входа -->
+<div id="auth" class="screen">
+  <div class="auth-box">
+    <img src="assets/logo.png" alt="Третий мир" class="logo">
+    <h1>Третий мир<span>Война Королей</span></h1>
+    <div id="auth-error" class="err"></div>
+    <input id="a-name" maxlength="16" placeholder="Имя героя" autocomplete="username">
+    <input id="a-pass" type="password" maxlength="40" placeholder="Пароль" autocomplete="current-password">
+    <div id="race-pick" class="race-pick hidden">
+      <div class="race" data-race="human"><img src="assets/units/human/knight.png"><b>Люди</b><i>Стройка +10%</i></div>
+      <div class="race" data-race="elf"><img src="assets/units/elf/archer.png"><b>Эльфы</b><i>Добыча +10%</i></div>
+      <div class="race" data-race="dwarv"><img src="assets/units/dwarv/fighter.png"><b>Гномы</b><i>Войска +10%</i></div>
+    </div>
+    <button id="btn-login" class="btn">Войти</button>
+    <button id="btn-register" class="btn btn2">Создать героя</button>
+    <div class="hint">Сервер: <span id="srv-addr"></span></div>
+  </div>
+</div>
+
+<!-- Игровой экран -->
+<div id="game" class="screen hidden">
+  <div id="topbar">
+    <div class="res" title="Дерево"><img src="assets/res/wood.png"><span id="r-wood">0</span></div>
+    <div class="res" title="Камень"><img src="assets/res/stone.png"><span id="r-stone">0</span></div>
+    <div class="res" title="Железо"><img src="assets/res/iron.png"><span id="r-iron">0</span></div>
+    <div class="res" title="Еда"><img src="assets/res/food.png"><span id="r-food">0</span></div>
+    <div class="res" title="Население"><img src="assets/res/people.png"><span id="r-pop">0</span></div>
+    <div class="res" title="Золото"><img src="assets/smallicon/coin_gold.png"><span id="r-gold">0</span></div>
+  </div>
+  <div id="castle-tabs"></div>
+  <canvas id="cv"></canvas>
+  <div id="event-toast"></div>
+  <div id="incoming-warn" class="hidden"></div>
+
+  <div id="navbar">
+    <button data-view="castle" class="nav on"><img src="assets/build/castle.png"><span>Замок</span></button>
+    <button data-view="lands" class="nav"><img src="assets/build/farm_big.png"><span>Земли</span></button>
+    <button data-view="world" class="nav"><img src="assets/ground/castle.png"><span>Мир</span></button>
+    <button id="nav-army" class="nav"><img src="assets/smallicon/swordgreen.png"><span>Армия</span></button>
+    <button id="nav-chat" class="nav"><img src="assets/smallicon/smiles/smile.png"><span>Чат<b id="chat-dot" class="dot hidden"></b></span></button>
+    <button id="nav-menu" class="nav"><img src="assets/smallicon/softmenu.png"><span>Меню<b id="menu-dot" class="dot hidden"></b></span></button>
+  </div>
+
+  <!-- Панели -->
+  <div id="panel" class="hidden">
+    <div id="panel-head"><b id="panel-title"></b><button id="panel-close">✕</button></div>
+    <div id="panel-body"></div>
+  </div>
+
+  <!-- Чат -->
+  <div id="chat" class="hidden">
+    <div id="chat-tabs">
+      <button data-ch="world" class="on">Мир</button>
+      <button data-ch="ally">Альянс</button>
+      <button data-ch="pm">Личка</button>
+      <button id="chat-close">✕</button>
+    </div>
+    <div id="pm-with" class="hidden"><input id="pm-name" placeholder="Имя игрока"><button id="pm-open" class="btn small">Открыть</button></div>
+    <div id="chat-log"></div>
+    <div id="chat-input-row">
+      <button id="chat-smile">☺</button>
+      <input id="chat-text" maxlength="300" placeholder="Сообщение...">
+      <button id="chat-send" class="btn small">➤</button>
+    </div>
+    <div id="smile-row" class="hidden"></div>
+  </div>
+</div>
+<script src="js/net.js"></script>
+<script src="js/render.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

@@ -94,6 +94,7 @@ const App = {
     localStorage.setItem("tw_token", r.token);
     this.me = r.me;
     this.static = r.static;
+    if (r.daily) this._daily = r.daily;
     UI.el("auth").classList.add("hidden");
     UI.el("game").classList.remove("hidden");
     Render.resize();
@@ -112,6 +113,18 @@ const App = {
     requestAnimationFrame(() => this.frame());
     setInterval(() => this.everySecond(), 1000);
     setInterval(() => this.refresh(), 20000);
+    if (this._daily) { this.showDaily(this._daily); this._daily = null; }
+  },
+
+  showDaily(d) {
+    UI.open("Ежедневная награда", `<div class="card" style="text-align:center">
+      <h3 style="justify-content:center"><img src="assets/${d.icon}" style="height:28px">
+        День ${d.day} подряд!</h3>
+      <div class="desc">Боги благоволят верным. Возвращайтесь каждый день —
+        на 7-й день награда самая щедрая.</div>
+      <div>+${UI.num(d.res / 4)} каждого ресурса в столицу</div>
+      ${d.gold ? `<div class="gold">+${d.gold} золота</div>` : ""}
+      <button class="btn" onclick="UI.close()">Забрать</button></div>`);
   },
 
   async refresh() {
@@ -291,6 +304,10 @@ const App = {
       if (el && +el.value > 0) units[uid] = +el.value;
     }
     const params = { kind, castle: this.currentCastle().id, units, x, y };
+    const form = document.getElementById("sa-formation");
+    if (form) params.formation = form.value;
+    const gen = document.getElementById("sa-general");
+    if (gen && gen.checked) params.general = true;
     if (kind === "trade") {
       params.cargo = {};
       for (const res of ["wood", "stone", "iron", "food"])
@@ -419,6 +436,53 @@ const App = {
     UI.toast("Подарок отправлен!");
     await this.refresh();
     UI.close();
+  },
+  async finishNow(kind, id) {
+    const r = await Net.rpc("finish", { kind, id });
+    if (!r.ok) return UI.toast(r.error);
+    UI.toast(`⚡ Готово! Потрачено ${r.gold_spent} золота`);
+    UI.close();
+    this.refresh();
+  },
+  async setStance(stance) {
+    const r = await Net.rpc("stance", { castle: this.currentCastle().id, stance });
+    if (!r.ok) return UI.toast(r.error);
+    await this.refresh();
+    UI.openStance();
+  },
+  async claimQuest(qid) {
+    const r = await Net.rpc("quest_claim", { qid });
+    if (!r.ok) return UI.toast(r.error);
+    UI.toast("🏆 Награда получена!");
+    await this.refresh();
+    UI.openQuests();
+  },
+  async merchant() {
+    const r = await Net.rpc("merchant", { castle: this.currentCastle().id,
+      want: document.getElementById("np-want").value,
+      give: document.getElementById("np-give").value,
+      amount: +document.getElementById("np-amount").value });
+    if (!r.ok) return UI.toast(r.error);
+    UI.toast(`Обмен совершён. Лимит на сегодня: ${r.left}`);
+    this.refresh();
+  },
+  async renameCastle() {
+    const name = prompt("Новое имя замка:", this.currentCastle().name);
+    if (!name) return;
+    const r = await Net.rpc("rename_castle", { castle: this.currentCastle().id, name });
+    if (!r.ok) return UI.toast(r.error);
+    UI.toast("Замок переименован");
+    UI.close();
+    this.refresh();
+  },
+  async diplomacy(target, action) {
+    if (!target) return UI.toast("Укажите ID альянса из рейтинга");
+    const labels = { war: "Объявить войну?", nap: "Предложить пакт о ненападении?",
+      peace: "Разорвать отношения (нейтралитет)?" };
+    if (!confirm(labels[action])) return;
+    const r = await Net.rpc("ally_diplomacy", { target, action });
+    if (!r.ok) return UI.toast(r.error);
+    UI.openAlliance();
   },
   logout() {
     localStorage.removeItem("tw_token");

@@ -42,7 +42,13 @@ CREATE TABLE IF NOT EXISTS users(
     wins INTEGER NOT NULL DEFAULT 0,
     losses INTEGER NOT NULL DEFAULT 0,
     raided REAL NOT NULL DEFAULT 0,           -- всего награблено
-    banned INTEGER NOT NULL DEFAULT 0
+    banned INTEGER NOT NULL DEFAULT 0,
+    wounded_until REAL NOT NULL DEFAULT 0,    -- генерал ранен до
+    last_daily TEXT DEFAULT '',               -- дата последнего ежедневного бонуса
+    daily_streak INTEGER NOT NULL DEFAULT 0,
+    merchant_day TEXT DEFAULT '',             -- лимит НПЦ-купца
+    merchant_used INTEGER NOT NULL DEFAULT 0,
+    npc_wins INTEGER NOT NULL DEFAULT 0       -- разграблено руин
 );
 CREATE TABLE IF NOT EXISTS castles(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -52,6 +58,7 @@ CREATE TABLE IF NOT EXISTS castles(
     is_capital INTEGER NOT NULL DEFAULT 1,
     wood REAL NOT NULL, stone REAL NOT NULL, iron REAL NOT NULL, food REAL NOT NULL,
     last_update REAL NOT NULL,
+    stance TEXT NOT NULL DEFAULT 'wall',      -- оборонительная стойка
     UNIQUE(x, y)
 );
 CREATE TABLE IF NOT EXISTS buildings(
@@ -105,6 +112,7 @@ CREATE TABLE IF NOT EXISTS marches(
     to_x INTEGER, to_y INTEGER,
     units TEXT NOT NULL,             -- JSON {unit: count}
     cargo TEXT NOT NULL DEFAULT '{}',-- JSON ресурсов
+    meta TEXT NOT NULL DEFAULT '{}', -- JSON: formation, with_general и т.п.
     arrive_at REAL NOT NULL,
     owner_id INTEGER NOT NULL
 );
@@ -184,12 +192,53 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE TABLE IF NOT EXISTS world_cells(
     x INTEGER NOT NULL, y INTEGER NOT NULL,
     terrain TEXT NOT NULL,           -- grass | wood | stone | mount | water
-    npc TEXT,                        -- ruins с ресурсами (JSON) или NULL
+    npc TEXT,                        -- руины: JSON {level, respawn_at} или NULL
     PRIMARY KEY(x, y)
 );
+CREATE TABLE IF NOT EXISTS quests(
+    user_id INTEGER NOT NULL,
+    qid TEXT NOT NULL,
+    claimed_at REAL NOT NULL,
+    PRIMARY KEY(user_id, qid)
+);
+CREATE TABLE IF NOT EXISTS ally_relations(
+    a INTEGER NOT NULL, b INTEGER NOT NULL,   -- id альянсов, a < b
+    status TEXT NOT NULL,                     -- war | nap
+    started_by INTEGER NOT NULL,              -- кто объявил (для войны)
+    created REAL NOT NULL,
+    PRIMARY KEY(a, b)
+);
+CREATE TABLE IF NOT EXISTS user_medals(
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    grade INTEGER NOT NULL,
+    note TEXT DEFAULT '',
+    created REAL NOT NULL,
+    PRIMARY KEY(user_id, kind)
+);
+CREATE TABLE IF NOT EXISTS meta(
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
 """
+
+# Колонки, добавленные после первого релиза: мигрируем старые базы.
+MIGRATIONS = [
+    ("users", "wounded_until", "REAL NOT NULL DEFAULT 0"),
+    ("users", "last_daily", "TEXT DEFAULT ''"),
+    ("users", "daily_streak", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "merchant_day", "TEXT DEFAULT ''"),
+    ("users", "merchant_used", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "npc_wins", "INTEGER NOT NULL DEFAULT 0"),
+    ("castles", "stance", "TEXT NOT NULL DEFAULT 'wall'"),
+    ("marches", "meta", "TEXT NOT NULL DEFAULT '{}'"),
+]
 
 def init():
     c = conn()
     c.executescript(SCHEMA)
+    for table, col, decl in MIGRATIONS:
+        cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+        if col not in cols:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
     c.commit()

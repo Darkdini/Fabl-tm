@@ -402,6 +402,198 @@ def general_level(xp):
             lvl = i
     return lvl
 
+# ---------------------------------------------------------------------------
+# Классы юнитов и контр-бонусы (камень-ножницы боевой системы).
+# cls: inf пехота, pike копейщики, cav кавалерия, range стрелки, mage маги,
+#      siege осадные, fly летающие, civ мирные.
+# anti: доп. урон против класса (доля), применяется по доле класса в армии врага.
+# ---------------------------------------------------------------------------
+UNIT_CLASS = {
+    "swordman": "inf", "javelineer": "pike", "scout_h": "cav", "mage": "mage",
+    "knight": "cav", "paladin": "cav", "jin": "mage",
+    "archer": "range", "dancer": "inf", "scout_e": "cav", "creator": "mage",
+    "centaur": "cav", "unicorn": "cav", "ent": "inf",
+    "axeman": "inf", "arbalet": "range", "runepriest": "mage", "gryphon": "fly",
+    "defender": "pike", "revolver": "range", "yeti": "inf",
+    "trader": "civ", "settler": "civ", "archeolog": "civ", "sage": "civ",
+    "rebel": "inf",
+}
+CLASS_BONUS = {          # (атакующий класс, класс цели) -> бонус силы
+    ("pike", "cav"): 0.50,
+    ("cav", "range"): 0.40, ("cav", "mage"): 0.40,
+    ("range", "inf"): 0.25, ("range", "fly"): 0.30,
+    ("mage", "inf"): 0.30, ("mage", "pike"): 0.30,
+    ("inf", "siege"): 0.60, ("cav", "siege"): 0.60,
+    ("fly", "range"): 0.25, ("fly", "siege"): 0.50,
+}
+# Индивидуальные контры сверх классовых
+UNIT_ANTI = {
+    "valkiriya": {"mage": 0.60},     # валькирия — гроза чародеев
+    "giant": {"inf": 0.40},          # гигант давит пехоту
+    "shadow": {"cav": 0.30},         # тень режет разведку и кавалерию
+    "javelineer": {"cav": 0.10},     # копейщик и так контрит, лёгкий довесок
+}
+
+# ---------------------------------------------------------------------------
+# Уникальные юниты (units/unical) — доступны всем расам через высокие здания.
+# siege_power — урон стенам/зданиям за раунд.
+# ---------------------------------------------------------------------------
+UNICAL_UNITS = {
+    "taran":     {"name": "Таран", "img": "units/unical/taran.png", "icon": "smallunits/unical/taran.png",
+                  "cls": "siege", "attack": 10, "defense": 60, "matk": 0, "mdef": 10, "speed": 6,
+                  "carry": 0, "upkeep": 3, "pop": 4, "siege_power": 6,
+                  "cost": {"wood": 500, "stone": 120, "iron": 260, "food": 100}, "time": 900,
+                  "req": {"workshop": 2}},
+    "katapulta": {"name": "Катапульта", "img": "units/unical/katapulta.png", "icon": "smallunits/unical/katapulta.png",
+                  "cls": "siege", "attack": 30, "defense": 30, "matk": 0, "mdef": 10, "speed": 5,
+                  "carry": 0, "upkeep": 4, "pop": 5, "siege_power": 10,
+                  "cost": {"wood": 620, "stone": 300, "iron": 420, "food": 140}, "time": 1300,
+                  "req": {"workshop": 5}},
+    "oko":       {"name": "Всевидящее око", "img": "units/unical/oko.png", "icon": "smallunits/unical/oko.png",
+                  "cls": "fly", "attack": 4, "defense": 8, "matk": 20, "mdef": 40, "speed": 40,
+                  "carry": 0, "upkeep": 2, "pop": 1, "spy": True, "spy_power": 3,
+                  "cost": {"wood": 120, "stone": 80, "iron": 60, "food": 200}, "time": 700,
+                  "req": {"magacademy": 5}},
+    "shadow":    {"name": "Тень", "img": "units/unical/shadow.png", "icon": "smallunits/unical/shadow.png",
+                  "cls": "inf", "attack": 70, "defense": 30, "matk": 40, "mdef": 40, "speed": 22,
+                  "carry": 20, "upkeep": 3, "pop": 2, "counter_spy": 3,
+                  "cost": {"wood": 160, "stone": 100, "iron": 180, "food": 240}, "time": 850,
+                  "req": {"magschool": 5}},
+    "valkiriya": {"name": "Валькирия", "img": "units/unical/valkiriya.png", "icon": "smallunits/unical/valkiriya.png",
+                  "cls": "fly", "attack": 110, "defense": 90, "matk": 60, "mdef": 100, "speed": 26,
+                  "carry": 40, "upkeep": 5, "pop": 3,
+                  "cost": {"wood": 300, "stone": 220, "iron": 380, "food": 340}, "time": 1200,
+                  "req": {"portal": 3, "temple": 5}},
+    "giant":     {"name": "Гигант", "img": "units/unical/giant.png", "icon": "smallunits/unical/giant.png",
+                  "cls": "inf", "attack": 220, "defense": 200, "matk": 0, "mdef": 60, "speed": 7,
+                  "carry": 250, "upkeep": 8, "pop": 6, "siege_power": 3,
+                  "cost": {"wood": 700, "stone": 800, "iron": 500, "food": 700}, "time": 2000,
+                  "req": {"portal": 5}},
+}
+
+# ---------------------------------------------------------------------------
+# Тактики атакующего и стойки обороны.
+# ---------------------------------------------------------------------------
+FORMATIONS = {
+    "balance": {"name": "Ровный строй", "atk": 1.00, "loss": 1.00,
+                "desc": "Без риска: обычная атака и обычные потери."},
+    "wedge":   {"name": "Клин",         "atk": 1.15, "loss": 1.12,
+                "desc": "+15% атаки, но +12% собственных потерь."},
+    "turtle":  {"name": "Черепаха",     "atk": 0.90, "loss": 0.82,
+                "desc": "-10% атаки, зато -18% собственных потерь."},
+}
+STANCES = {
+    "wall":  {"name": "За стенами", "wall_k": 1.5, "def_k": 1.0, "hide": 0.0,
+              "desc": "Гарнизон держит стены: бонус укреплений x1.5."},
+    "sally": {"name": "Вылазка",    "wall_k": 0.5, "def_k": 1.2, "hide": 0.0,
+              "desc": "Встретить врага в поле: +20% силы, но стены почти не помогают."},
+    "hide":  {"name": "Скрытность", "wall_k": 1.0, "def_k": 1.0, "hide": 0.5,
+              "desc": "Половина армии прячется и гарантированно выживает."},
+}
+BATTLE_ROUNDS = 3
+ROUND_LOSS = 0.34         # доля потерь проигрывающей стороны за раунд при равной силе
+MORALE_BONUS = 0.25       # защита слабых: бонус обороне, если атакующий втрое сильнее по очкам
+LUCK = 0.10               # удача ±10% на раунд
+GENERAL_MARCH_XP = 1.5    # множитель опыта, если генерал лично в походе
+GENERAL_WOUND_HOURS = 1.0 # ранение генерала при разгроме
+SIEGE_WALL_PER_POWER = 1.0 / 40.0   # осадная мощь -> уровни стены за раунд
+
+# ---------------------------------------------------------------------------
+# Руины (NPC) на карте мира: уровень -> гарнизон, добыча, шанс артефакта.
+# Гарнизон описан юнитами людей — для нейтралов это просто статы.
+# ---------------------------------------------------------------------------
+NPC_LEVELS = {
+    1: {"guards": {"rebel": 8},                                  "loot": 300,  "artifact": 0.05},
+    2: {"guards": {"swordman": 10, "javelineer": 6},             "loot": 800,  "artifact": 0.10},
+    3: {"guards": {"swordman": 25, "javelineer": 15, "mage": 4}, "loot": 2000, "artifact": 0.18},
+    4: {"guards": {"knight": 15, "javelineer": 30, "mage": 10},  "loot": 5000, "artifact": 0.28},
+    5: {"guards": {"paladin": 12, "knight": 25, "jin": 6},       "loot": 12000,"artifact": 0.40},
+}
+NPC_RESPAWN_HOURS = 8     # руины восстанавливаются
+
+# ---------------------------------------------------------------------------
+# Голод: если еда на нуле и баланс отрицательный — армия дезертирует.
+# ---------------------------------------------------------------------------
+STARVE_DESERT = 0.04      # доля армии, дезертирующая за проверку
+STARVE_PERIOD = 120       # секунд между проверками голода
+
+# ---------------------------------------------------------------------------
+# Золото: источники и траты.
+# ---------------------------------------------------------------------------
+GOLD_FINISH_PER_10MIN = 1   # «завершить сейчас»: 1 золото за каждые начатые 10 минут
+GOLD_RENAME = 5
+WEEKLY_GOLD = [50, 30, 20]  # награда топ-3 рейтинга за неделю
+MERCHANT_RATE = 2.0         # НПЦ-купец меняет 2:1
+MERCHANT_DAILY_PER_MARKET = 400   # лимит обмена в день на уровень рынка
+
+DAILY_REWARDS = [           # серия ежедневных входов (иконки из smallicon/status)
+    {"day": 1, "icon": "smallicon/status/1day.png", "res": 100, "gold": 0},
+    {"day": 2, "icon": "smallicon/status/1day.png", "res": 180, "gold": 0},
+    {"day": 3, "icon": "smallicon/status/3day.png", "res": 260, "gold": 3},
+    {"day": 4, "icon": "smallicon/status/3day.png", "res": 340, "gold": 0},
+    {"day": 5, "icon": "smallicon/status/5day.png", "res": 450, "gold": 5},
+    {"day": 6, "icon": "smallicon/status/5day.png", "res": 600, "gold": 0},
+    {"day": 7, "icon": "smallicon/status/7day.png", "res": 800, "gold": 10},
+]
+
+# ---------------------------------------------------------------------------
+# Задания. cond: building/unit_total/unit/win/raided/science/alliance/general/
+# artifact/castles/quest_chain. Награда выдаётся по кнопке «Получить».
+# ---------------------------------------------------------------------------
+QUESTS = [
+    {"id": "q_wood1",   "name": "Первые брёвна",      "desc": "Постройте Дровосека",                    "cond": {"building": ["woodcutter", 1]}, "reward": {"res": {"wood": 80, "stone": 80}}},
+    {"id": "q_town2",   "name": "Сердце королевства", "desc": "Ратуша уровня 2",                        "cond": {"building": ["townhall", 2]},   "reward": {"res": {"wood": 120, "stone": 120, "iron": 60, "food": 60}}},
+    {"id": "q_house1",  "name": "Крыша над головой",  "desc": "Постройте Хибару",                       "cond": {"building": ["hut", 1]},        "reward": {"res": {"food": 150}}},
+    {"id": "q_store2",  "name": "Запасливый",         "desc": "Склад уровня 2",                         "cond": {"building": ["storage", 2]},    "reward": {"res": {"wood": 150, "stone": 100}}},
+    {"id": "q_allres",  "name": "Четыре потока",      "desc": "Дровосек, Каменьщик, Рудник и Огород",   "cond": {"buildings": [["woodcutter", 1], ["mason", 1], ["mine", 1], ["garden", 1]]}, "reward": {"res": {"wood": 100, "stone": 100, "iron": 100, "food": 100}, "gold": 2}},
+    {"id": "q_hq",      "name": "Штаб командования",  "desc": "Постройте Военный штаб",                 "cond": {"building": ["warhq", 1]},      "reward": {"res": {"iron": 200}}},
+    {"id": "q_barracks","name": "Первый гарнизон",    "desc": "Постройте Казарму",                      "cond": {"building": ["barracks", 1]},   "reward": {"res": {"food": 200, "iron": 120}}},
+    {"id": "q_army5",   "name": "Ополчение",          "desc": "Соберите 5 воинов",                      "cond": {"army_total": 5},               "reward": {"res": {"food": 250}}},
+    {"id": "q_army20",  "name": "Дружина",            "desc": "Соберите 20 воинов",                     "cond": {"army_total": 20},              "reward": {"gold": 3, "res": {"iron": 300}}},
+    {"id": "q_wall",    "name": "Крепкие стены",      "desc": "Постройте Забор",                        "cond": {"building": ["fence", 1]},      "reward": {"res": {"stone": 300}}},
+    {"id": "q_tower",   "name": "Всевидящий страж",   "desc": "Караульная башня уровня 3",              "cond": {"building": ["guardtower", 3]}, "reward": {"res": {"wood": 300, "stone": 300}}},
+    {"id": "q_secret",  "name": "На чёрный день",     "desc": "Тайник уровня 2",                        "cond": {"building": ["secret", 2]},     "reward": {"res": {"iron": 250}}},
+    {"id": "q_market",  "name": "Торговый путь",      "desc": "Постройте Рынок",                        "cond": {"building": ["market", 1]},     "reward": {"res": {"wood": 200, "food": 200}}},
+    {"id": "q_lands",   "name": "Освоение земель",    "desc": "Постройте 3 здания на Землях",           "cond": {"lands_count": 3},              "reward": {"res": {"wood": 250, "stone": 250}, "gold": 2}},
+    {"id": "q_spy",     "name": "Глаза и уши",        "desc": "Обучите разведчика",                     "cond": {"unit_cls_spy": 1},             "reward": {"res": {"food": 200}}},
+    {"id": "q_raid1",   "name": "Первый трофей",      "desc": "Выиграйте бой",                          "cond": {"win": 1},                      "reward": {"gold": 3, "res": {"food": 300}}},
+    {"id": "q_raid5",   "name": "Гроза окраин",       "desc": "Выиграйте 5 боёв",                       "cond": {"win": 5},                      "reward": {"gold": 5}},
+    {"id": "q_loot",    "name": "Добытчик",           "desc": "Награбьте 2000 ресурсов",                "cond": {"raided": 2000},                "reward": {"gold": 4}},
+    {"id": "q_smith",   "name": "Молот и наковальня", "desc": "Постройте Кузнеца",                      "cond": {"building": ["smith", 1]},      "reward": {"res": {"iron": 400}}},
+    {"id": "q_stables", "name": "Конница",            "desc": "Постройте Конюшню",                      "cond": {"building": ["stables", 1]},    "reward": {"res": {"food": 500}}},
+    {"id": "q_cavalry", "name": "Ударный кулак",      "desc": "Обучите 5 кавалеристов",                 "cond": {"unit_cls": ["cav", 5]},        "reward": {"gold": 4}},
+    {"id": "q_univer",  "name": "Свет знаний",        "desc": "Постройте Университет",                  "cond": {"building": ["university", 1]}, "reward": {"res": {"wood": 400, "stone": 400}}},
+    {"id": "q_science", "name": "Первое открытие",    "desc": "Изучите любую науку",                    "cond": {"science_any": 1},              "reward": {"gold": 3}},
+    {"id": "q_sci3",    "name": "Академик",           "desc": "Суммарно 3 уровня наук",                 "cond": {"science_total": 3},            "reward": {"gold": 6}},
+    {"id": "q_embassy", "name": "Голос королевства",  "desc": "Постройте Посольство",                   "cond": {"building": ["embassy", 1]},    "reward": {"res": {"wood": 300, "iron": 300}}},
+    {"id": "q_ally",    "name": "Сила в единстве",    "desc": "Вступите в альянс или создайте его",     "cond": {"alliance": 1},                 "reward": {"gold": 5}},
+    {"id": "q_general3","name": "Полководец",         "desc": "Генерал 3 уровня",                       "cond": {"general": 3},                  "reward": {"gold": 5}},
+    {"id": "q_exp",     "name": "Зов древних",        "desc": "Постройте Экспедицию",                   "cond": {"building": ["expedition", 1]}, "reward": {"res": {"food": 400}}},
+    {"id": "q_artifact","name": "Реликвия",           "desc": "Найдите артефакт",                       "cond": {"artifact": 1},                 "reward": {"gold": 8}},
+    {"id": "q_temple",  "name": "Вера предков",       "desc": "Постройте Храм и примите религию",       "cond": {"religion": 1},                 "reward": {"gold": 5}},
+    {"id": "q_workshop","name": "Осадный цех",        "desc": "Постройте Мастерскую",                   "cond": {"building": ["workshop", 1]},   "reward": {"res": {"iron": 600}}},
+    {"id": "q_siege",   "name": "Стенобитная мощь",   "desc": "Соберите таран или катапульту",          "cond": {"unit_cls": ["siege", 1]},      "reward": {"gold": 6}},
+    {"id": "q_ruins",   "name": "Расхититель руин",   "desc": "Разграбьте руины",                       "cond": {"npc_win": 1},                  "reward": {"gold": 6}},
+    {"id": "q_second",  "name": "Империя растёт",     "desc": "Основайте второй замок",                 "cond": {"castles": 2},                  "reward": {"gold": 15}},
+    {"id": "q_top",     "name": "Имя в летописи",     "desc": "Наберите 5000 очков",                    "cond": {"points": 5000},                "reward": {"gold": 20}},
+]
+
+# класс и контры прописываем прямо в исходные справочники,
+# чтобы каждый units_for_race() их уже содержал
+for _d in (UNITS, COMMON_UNITS, UNICAL_UNITS):
+    for _uid, _u in _d.items():
+        _u.setdefault("cls", UNIT_CLASS.get(_uid, _u.get("cls", "inf")))
+        _u.setdefault("anti", UNIT_ANTI.get(_uid, _u.get("anti", {})))
+
+def units_for_race_full(race):
+    """Расовые + общие + уникальные (единый справочник для клиента и боёв)."""
+    out = units_for_race(race)
+    for uid, u in UNICAL_UNITS.items():
+        u2 = dict(u)
+        u2["race"] = "unical"
+        out[uid] = u2
+    return out
+
 ALL_UNITS = {}
 for _r in RACES:
-    ALL_UNITS.update(units_for_race(_r))
+    ALL_UNITS.update(units_for_race_full(_r))

@@ -59,11 +59,19 @@ const UI = {
     if (q) {
       const info = App.static.buildings[q.bid];
       this.open(info.name, `<div class="card"><h3><img src="assets/${info.img}">${info.name} → ур.${q.to_level}</h3>
-        <div class="desc">Строится. Осталось <b id="bq-left">${this.fmtTime(q.done_at - App.now())}</b></div></div>`);
+        <div class="desc">Строится. Осталось <b class="tq-timer" data-done="${q.done_at}">${this.fmtTime(q.done_at - App.now())}</b></div>
+        ${this.finishBtn("build", q.id, q.done_at)}</div>`);
       return;
     }
     if (b) return this.openBuilding(layer, slot, b);
     return this.openBuildMenu(layer, slot);
+  },
+
+  finishBtn(kind, id, doneAt) {
+    const cost = Math.max(1, Math.ceil(Math.max(0, doneAt - App.now()) / 600)) *
+      App.static.gold_finish_per_10min;
+    return `<button class="btn small" onclick="App.finishNow('${kind}', ${id})">
+      ⚡ Завершить сейчас (<img src="assets/smallicon/coin_gold.png" style="height:12px"> ${cost})</button>`;
   },
 
   openBuildMenu(layer, slot) {
@@ -113,6 +121,8 @@ const UI = {
     if (b.bid === "arttower") actions += `<button class="btn small" onclick="UI.openArtifacts()">Артефакты</button> `;
     if (b.bid === "temple") actions += `<button class="btn small" onclick="UI.openReligion()">Религия</button> `;
     if (b.bid === "traveler") actions += `<button class="btn small" onclick="UI.toast('Выберите свободную клетку на карте мира и отправьте 3 путешественников')">Как основать замок?</button> `;
+    if (b.bid === "townhall") actions += `<button class="btn small" onclick="App.renameCastle()">Переименовать замок (${App.static.gold_rename} зол.)</button> `;
+    if (b.bid === "warhq" || b.bid === "fence") actions += `<button class="btn small" onclick="UI.openStance()">Стойка обороны</button> `;
     this.open(info.name + " ур." + b.level, `<div class="card">
       <h3><img src="assets/${info.img}">${info.name} — уровень ${b.level}</h3>
       <div class="desc">${info.desc}</div>${extra}
@@ -150,15 +160,26 @@ const UI = {
         for (const q of castle.train_queue)
           h += `<div class="row"><img class="uicon" src="assets/${App.static.units[q.unit].icon}">
             ${App.static.units[q.unit].name} x${q.count}
-            <span class="muted tq-timer" data-done="${q.done_at}">${this.fmtTime(q.done_at - App.now())}</span></div>`;
+            <span class="muted tq-timer" data-done="${q.done_at}">${this.fmtTime(q.done_at - App.now())}</span>
+            ${this.finishBtn("train", q.id, q.done_at)}</div>`;
         h += "</div>";
       }
+      h += `<div class="card"><h3>Стойка обороны: ${App.static.stances[castle.stance].name}</h3>
+        <div class="muted">${App.static.stances[castle.stance].desc}</div>
+        <button class="btn small" onclick="UI.openStance()">Сменить</button></div>`;
     } else if (tab === "train") {
+      const clsNames = { inf: "Пехота", pike: "Копейщики", cav: "Кавалерия", range: "Стрелки",
+        mage: "Маги", siege: "Осадные", fly: "Летающие", civ: "Мирные" };
       for (const [uid, u] of Object.entries(App.static.units)) {
         const unmet = Object.entries(u.req || {}).filter(([rb, rl]) => App.buildingLevel(castle, rb) < rl);
-        h += `<div class="card"><h3><img class="bigicon" src="assets/${u.img}">${u.name}</h3>
+        const anti = Object.entries(u.anti || {}).map(([c, v]) =>
+          `+${Math.round(v * 100)}% против: ${clsNames[c]}`).join(", ");
+        h += `<div class="card"><h3><img class="bigicon" src="assets/${u.img}">${u.name}
+            <span class="muted" style="font-size:11px">${clsNames[u.cls] || ""}</span></h3>
           <div class="muted">Атака ${u.attack} · Защита ${u.defense} · Маг ${u.matk}/${u.mdef} ·
-            Скорость ${u.speed} · Несёт ${u.carry} · Ест ${u.upkeep}/ч</div>
+            Скорость ${u.speed} · Несёт ${u.carry} · Ест ${u.upkeep}/ч
+            ${u.siege_power ? ` · 💥 Осада ${u.siege_power}` : ""}</div>
+          ${anti ? `<div class="green" style="font-size:11px">${anti}</div>` : ""}
           ${this.costHtml(u.cost, castle.res)}
           ${unmet.length ? `<div class="red">Нужно: ${unmet.map(([rb, rl]) =>
             App.static.buildings[rb].name + " ур." + rl).join(", ")}</div>`
@@ -194,14 +215,33 @@ const UI = {
     return h;
   },
 
+  // ================= СТОЙКА ОБОРОНЫ =================
+  openStance() {
+    const castle = App.currentCastle();
+    let h = `<div class="muted" style="margin-bottom:8px">Как гарнизон ${this.esc(castle.name)} встречает атаку:</div>`;
+    for (const [sid, s] of Object.entries(App.static.stances)) {
+      const cur = castle.stance === sid;
+      h += `<div class="card" ${cur ? 'style="border-color:#a2802f"' : ""}>
+        <h3>${s.name}${cur ? ' <span class="green">— выбрана</span>' : ""}</h3>
+        <div class="desc">${s.desc}</div>
+        ${cur ? "" : `<button class="btn small" onclick="App.setStance('${sid}')">Выбрать</button>`}
+      </div>`;
+    }
+    this.open("Стойка обороны", h);
+  },
+
   // ================= ГЕНЕРАЛ =================
   openGeneral() {
     const g = App.me.general;
     const next = App.static.xp_levels[g.level + 1];
     const cur = App.static.xp_levels[g.level] || 0;
     const pct = next ? Math.min(100, (g.xp - cur) / (next - cur) * 100) : 100;
+    const wounded = g.wounded_until > App.now();
     let h = `<div class="card">
       <h3><img class="bigicon" src="assets/units/${App.me.race}/general.png">Генерал ${this.esc(App.me.name)}</h3>
+      ${wounded ? `<div class="red">🩸 Ранен! Восстановится через
+        <b class="tq-timer" data-done="${g.wounded_until}">${this.fmtTime(g.wounded_until - App.now())}</b>
+        — бонусы не действуют, в поход не пойдёт.</div>` : ""}
       <div>Уровень <b class="gold">${g.level}</b> · Опыт ${this.num(g.xp)}${next ? " / " + this.num(next) : ""}</div>
       <div class="progress"><i style="width:${pct}%"></i></div>
       <div class="muted">Бонус армии: атака +${g.level * 2}%, защита +${g.level * 2}%</div>
@@ -226,7 +266,8 @@ const UI = {
     const q = App.state.sci_queue[0];
     if (q) h += `<div class="card"><h3>Идёт исследование</h3>
       <div>${App.static.sciences[q.sid].name} → ур.${q.to_level},
-      осталось <b class="tq-timer" data-done="${q.done_at}">${this.fmtTime(q.done_at - App.now())}</b></div></div>`;
+      осталось <b class="tq-timer" data-done="${q.done_at}">${this.fmtTime(q.done_at - App.now())}</b></div>
+      ${q.id ? this.finishBtn("sci", q.id, q.done_at) : ""}</div>`;
     for (const [sid, s] of Object.entries(App.static.sciences)) {
       const lvl = App.me.sciences[sid] || 0;
       const cost = App.sciCost(sid, lvl + 1);
@@ -289,7 +330,21 @@ const UI = {
       <button class="${tab === "offers" ? "on" : ""}" onclick="UI.openMarket('offers')">Лоты</button>
       <button class="${tab === "post" ? "on" : ""}" onclick="UI.openMarket('post')">Выставить</button>
       <button class="${tab === "send" ? "on" : ""}" onclick="UI.openMarket('send')">Караван</button>
+      <button class="${tab === "npc" ? "on" : ""}" onclick="UI.openMarket('npc')">Купец</button>
     </div>`;
+    if (tab === "npc") {
+      const opts = '<option value="wood">Дерево</option><option value="stone">Камень</option>' +
+                   '<option value="iron">Железо</option><option value="food">Еда</option>';
+      h += `<div class="card"><h3><img src="assets/units/${App.me.race}/torg.png" class="bigicon">Заезжий купец</h3>
+        <div class="desc">Меняет ресурсы мгновенно по курсу ${App.static.merchant_rate}:1.
+          Дневной лимит растёт с уровнем Рынка.</div>
+        <div class="row">Хочу получить: <select id="np-want">${opts}</select>
+          <input type="number" id="np-amount" value="100" min="1"></div>
+        <div class="row">Плачу ресурсом: <select id="np-give">${opts.replace('value="stone"', 'value="stone" selected')}</select></div>
+        <button class="btn small" onclick="App.merchant()">Обменять</button></div>`;
+      this.open("Рынок", h);
+      return;
+    }
     if (tab === "offers") {
       const r = await Net.rpc("market_list");
       const names = { wood: "Дерево", stone: "Камень", iron: "Железо", food: "Еда" };
@@ -365,10 +420,21 @@ const UI = {
         <div>Путешественников: <b>${settlers}</b></div>
         <button class="btn small" ${settlers >= 3 ? "" : "disabled"}
           onclick="App.settle(${gx}, ${gy})">Основать замок</button></div>`);
+    } else if (cell && cell.npc) {
+      this.open(`Руины (${gx}, ${gy})`, `<div class="card">
+        <h3><img src="assets/smallicon/surprize.png">Древние руины</h3>
+        <div class="desc">Развалины стерегут нейтральные стражи. Разбейте их — заберёте сокровища,
+          а если повезёт — древний артефакт. Разграбленные руины восстанавливаются со временем.</div>
+        <div class="muted">Сила стражи неизвестна — прикиньте по расстоянию от центра мира
+          или отправьте пробный отряд.</div>
+        <div class="row">
+          <button class="btn small" onclick="UI.openSendArmy('raid', ${gx}, ${gy})">💰 Разграбить</button>
+          <button class="btn small" onclick="UI.openSendArmy('attack', ${gx}, ${gy})">⚔ Штурмовать</button>
+        </div></div>`);
     } else if (cell) {
       const names = { water: "Озеро", wood: "Лес", stone: "Скалы", mount: "Горы" };
       this.open(`Клетка (${gx}, ${gy})`, `<div class="card"><h3>${names[cell.t] || "Земли"}</h3>
-        <div class="desc">${cell.npc ? "Здесь виднеются древние руины... Отправьте экспедицию из замка, чтобы искать артефакты." : "Непригодно для поселения."}</div></div>`);
+        <div class="desc">Непригодно для поселения.</div></div>`);
     }
   },
 
@@ -382,7 +448,19 @@ const UI = {
     for (const [uid, n] of rows) {
       const u = App.static.units[uid];
       h += `<div class="row"><img class="uicon" src="assets/${u.icon}"> ${u.name} (${n})
-        <input type="number" id="sa-${uid}" min="0" max="${n}" value="0"></div>`;
+        <input type="number" id="sa-${uid}" min="0" max="${n}" value="0"
+          oninput="UI.updateMarchEstimate(${castle.x}, ${castle.y}, ${gx}, ${gy})"></div>`;
+    }
+    if (kind === "attack" || kind === "raid") {
+      h += `<div class="row"><b>Тактика:</b><select id="sa-formation"
+          onchange="UI.el('sa-form-desc').textContent = App.static.formations[this.value].desc">`;
+      for (const [fid, f] of Object.entries(App.static.formations))
+        h += `<option value="${fid}">${f.name}</option>`;
+      h += `</select></div><div class="muted" id="sa-form-desc">${App.static.formations.balance.desc}</div>`;
+      const wounded = App.me.general.wounded_until > App.now();
+      h += `<div class="row"><label><input type="checkbox" id="sa-general" ${wounded ? "disabled" : ""}>
+        ⚜ Генерал ведёт войска ${wounded ? '<span class="red">(ранен)</span>'
+          : '<span class="muted">(+бонус штурма, +50% опыта, риск ранения)</span>'}</label></div>`;
     }
     if (kind === "trade") {
       h += `<div class="row"><input type="number" id="sa-wood" placeholder="Дерево" min="0" value="0">
@@ -391,8 +469,58 @@ const UI = {
         <input type="number" id="sa-food" placeholder="Еда" min="0" value="0"></div>
         <div class="row"><label><input type="checkbox" id="sa-gift"> Подарок 🎁</label></div>`;
     }
-    h += `<button class="btn" onclick="App.sendArmy('${kind}', ${gx}, ${gy})">Отправить</button></div>`;
+    h += `<div class="muted" id="sa-estimate"></div>
+      <button class="btn" onclick="App.sendArmy('${kind}', ${gx}, ${gy})">Отправить</button></div>`;
     this.open("Отправка войск", h);
+    this.updateMarchEstimate(castle.x, castle.y, gx, gy);
+  },
+
+  updateMarchEstimate(x1, y1, x2, y2) {
+    // повторяет серверную формулу пути: клеток * 90с * 10 / скорость / ускорение
+    const castle = App.currentCastle();
+    let slowest = Infinity, carry = 0, total = 0;
+    for (const uid of Object.keys(castle.army)) {
+      const el = document.getElementById("sa-" + uid);
+      const n = el ? +el.value : 0;
+      if (n > 0) {
+        const u = App.static.units[uid];
+        slowest = Math.min(slowest, u.speed);
+        carry += u.carry * n;
+        total += n;
+      }
+    }
+    const est = this.el("sa-estimate");
+    if (!est) return;
+    if (!total) { est.textContent = "Выберите войска"; return; }
+    const dist = Math.hypot(x2 - x1, y2 - y1);
+    const sec = Math.max(5, dist * 90 * 10 / slowest / 4);
+    est.innerHTML = `Отряд: ${total} · В пути: <b>${this.fmtTime(sec)}</b> · Унесёт добычи: <b>${this.num(carry)}</b>`;
+  },
+
+  // ================= ЗАДАНИЯ =================
+  async openQuests() {
+    const r = await Net.rpc("quests");
+    if (!r.ok) return this.toast(r.error);
+    const claimable = r.quests.filter((q) => q.done && !q.claimed);
+    const active = r.quests.filter((q) => !q.done && !q.claimed);
+    const done = r.quests.filter((q) => q.claimed);
+    let h = `<div class="muted" style="margin-bottom:8px">Выполнено ${done.length} из ${r.quests.length}</div>`;
+    const rewardHtml = (q) => {
+      let s = "";
+      if (q.reward.res) s += this.costHtml(q.reward.res);
+      if (q.reward.gold) s += `<span class="gold"><img src="assets/smallicon/coin_gold.png" style="height:12px"> ${q.reward.gold} золота</span>`;
+      return s;
+    };
+    for (const q of claimable)
+      h += `<div class="card" style="border-color:#9fd05c"><h3>✅ ${q.name}</h3>
+        <div class="desc">${q.desc}</div>${rewardHtml(q)}
+        <button class="btn small" onclick="App.claimQuest('${q.id}')">Получить награду</button></div>`;
+    for (const q of active)
+      h += `<div class="card"><h3>${q.name}</h3>
+        <div class="desc">${q.desc}</div>${rewardHtml(q)}</div>`;
+    if (done.length)
+      h += `<div class="muted">Завершённые: ${done.map((q) => q.name).join(" · ")}</div>`;
+    this.open("Задания", h);
   },
 
   // ================= ПОЧТА / ОТЧЁТЫ =================
@@ -467,13 +595,33 @@ const UI = {
     if (rep.kind === "battle") {
       const uname = (u) => (App.static.units[u] ? App.static.units[u].name : u);
       const list = (o) => Object.entries(o || {}).map(([u, n]) => uname(u) + " x" + n).join(", ") || "—";
-      h += `<div style="margin-top:8px"><b class="${b.win ? "green" : "red"}">${b.win ? "⚔ Победа атакующего" : "🛡 Оборона выстояла"}</b></div>
-        <div class="card"><b>${this.esc(b.attacker)}</b> (атака)<br>
-          Войска: ${list(b.att_units)}<br>Потери: <span class="red">${list(b.att_dead)}</span></div>
-        <div class="card"><b>${this.esc(b.defender)}</b> (оборона, ${this.esc(b.castle)})<br>
-          Войска: ${list(b.def_units)}<br>Потери: <span class="red">${list(b.def_dead)}</span></div>`;
+      h += `<div style="margin-top:8px"><b class="${b.win ? "green" : "red"}">${b.win ? "⚔ Победа атакующего" : "🛡 Оборона выстояла"}</b>
+        ${b.at_war ? ' <span class="red">· война альянсов</span>' : ""}
+        ${b.morale ? ' <span class="gold">· защита слабых</span>' : ""}</div>
+        <div class="card"><b>${this.esc(b.attacker)}</b> (атака${b.with_general ? ", ⚜ с генералом" : ""}${
+          b.formation && b.formation !== "balance" ? ", " + App.static.formations[b.formation].name.toLowerCase() : ""})<br>
+          Войска: ${list(b.att_units)}<br>Потери: <span class="red">${list(b.att_dead)}</span>
+          ${b.general_wounded ? '<br><span class="red">🩸 Генерал ранен!</span>' : ""}</div>
+        <div class="card"><b>${this.esc(b.defender)}</b> (оборона, ${this.esc(b.castle)}${
+          b.stance && App.static.stances[b.stance] ? ", " + App.static.stances[b.stance].name.toLowerCase() : ""})<br>
+          Войска: ${list(b.def_units)}<br>Потери: <span class="red">${list(b.def_dead)}</span>
+          ${b.hidden ? `<br><span class="muted">В тайнике отсиделись: ${b.hidden}</span>` : ""}</div>`;
+      if (b.rounds && b.rounds.length) {
+        h += '<div class="card"><b>Ход сражения</b><table class="tbl"><tr><th>Раунд</th><th>Атака</th><th>Оборона</th><th>Потери</th></tr>';
+        for (const rd of b.rounds)
+          h += `<tr><td>${rd.r}</td><td>${this.num(rd.pa)}</td><td>${this.num(rd.pd)}</td>
+            <td class="muted">${Object.values(rd.att_loss || {}).reduce((a, c) => a + c, 0)} /
+                ${Object.values(rd.def_loss || {}).reduce((a, c) => a + c, 0)}</td></tr>`;
+        h += "</table>";
+        if (b.wall_before > (b.wall_after || 0))
+          h += `<div class="red">Стены разрушены: ур.${b.wall_before} → ур.${b.wall_after}</div>`;
+        if (b.destroyed)
+          h += `<div class="red">💥 Разрушено: ${this.esc(b.destroyed.name)} (-${b.destroyed.levels} ур.)</div>`;
+        h += "</div>";
+      }
       if (b.loot && Object.values(b.loot).some((v) => v > 0))
-        h += `<div>Добыча: ${this.costHtml(b.loot).slice(0)} </div>`;
+        h += `<div>Добыча: ${this.costHtml(b.loot)}</div>`;
+      if (b.artifact) h += `<div class="gold">🏺 Найден артефакт: ${this.esc(b.artifact)}</div>`;
       h += `<div class="muted">Опыт генерала: +${b.xp || 0}</div>`;
     } else if (rep.kind === "spy" && b.res) {
       h += `<div>Замок: <b>${this.esc(b.castle)}</b> (${this.esc(b.owner)})</div>
@@ -519,6 +667,25 @@ const UI = {
               `<button class="btn small" onclick="App.allyRank(${m.id}, ${m.rank === 1 ? 0 : 1})">${m.rank === 1 ? "↓" : "↑"}</button>` : ""}</td></tr>`;
     }
     h += "</table>";
+    // дипломатия
+    h += '<div class="card"><h3>Дипломатия</h3>';
+    if (!a.relations.length) h += '<div class="muted">Нейтралитет со всеми альянсами.</div>';
+    for (const rel of a.relations) {
+      h += `<div class="row">${rel.status === "war" ? "⚔" : "🕊"}
+        <b>[${this.esc(rel.tag)}] ${this.esc(rel.name)}</b>
+        <span class="${rel.status === "war" ? "red" : "green"}">${rel.status === "war" ? "война" : "пакт о ненападении"}</span>
+        ${App.me.alliance.rank === 2 ? `
+          ${rel.status === "war" ? `<button class="btn small" onclick="App.diplomacy(${rel.id}, 'nap')">Мир</button>` : ""}
+          <button class="btn small danger" onclick="App.diplomacy(${rel.id}, ${rel.status === "war" ? "'peace'" : "'war'"})">
+            ${rel.status === "war" ? "Нейтралитет" : "Война!"}</button>` : ""}
+      </div>`;
+    }
+    if (App.me.alliance.rank === 2)
+      h += `<div class="row"><input type="number" id="dip-target" placeholder="ID альянса (из рейтинга)">
+        <button class="btn small danger" onclick="App.diplomacy(+UI.el('dip-target').value, 'war')">Объявить войну</button>
+        <button class="btn small" onclick="App.diplomacy(+UI.el('dip-target').value, 'nap')">Предложить НАП</button></div>
+        <div class="muted">Война: +25% опыта в боях с врагом, битвы попадают в Зал славы. НАП запрещает атаки.</div>`;
+    h += "</div>";
     if (App.me.alliance.rank >= 1)
       h += `<div class="card"><h3>Пригласить игрока</h3>
         <div class="row"><input id="al-inv" placeholder="Имя игрока">
@@ -557,10 +724,10 @@ const UI = {
           <td>${p.general}</td><td>${this.num(p.raided)}</td></tr>`;
       });
     } else {
-      h += "<tr><th>#</th><th>Альянс</th><th>Состав</th><th>Очки</th></tr>";
+      h += "<tr><th>#</th><th>Альянс</th><th>ID</th><th>Состав</th><th>Очки</th></tr>";
       r.rating.forEach((a, i) => {
         h += `<tr><td>${i + 1}</td><td><b>[${this.esc(a.tag)}] ${this.esc(a.name)}</b></td>
-          <td>${a.members}</td><td class="gold">${this.num(a.points)}</td></tr>`;
+          <td class="muted">${a.id}</td><td>${a.members}</td><td class="gold">${this.num(a.points)}</td></tr>`;
       });
     }
     h += "</table>";
@@ -660,6 +827,7 @@ const UI = {
     let h = `<div class="card"><h3>${this.esc(App.me.name)} — ${App.static.races[App.me.race].name}</h3>
       <div>Очки: <b class="gold">${this.num(App.me.points)}</b> · Золото: <span class="gold">${App.me.gold}</span></div></div>`;
     const items = [
+      ["⚔ Задания", "UI.openQuests()"],
       ["✉ Почта" + (u.mail ? ` <b class="red">(${u.mail})</b>` : ""), "UI.openMail()"],
       ["📜 Отчёты" + (u.reports ? ` <b class="red">(${u.reports})</b>` : ""), "UI.openReports()"],
       ["👤 Мой профиль", "UI.openProfile()"],

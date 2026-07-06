@@ -81,23 +81,34 @@ class Api:
         c.commit()
         client.user_id = uid
         self.hub.register(client)
+        daily = E.daily_bonus(uid)
+        db.conn().commit()
         u = E.get_user(uid)
-        return {"ok": True, "token": token, "me": self._me(u), "static": self._static_data(u)}
+        return {"ok": True, "token": token, "me": self._me(u),
+                "static": self._static_data(u), "daily": daily}
 
     def _static_data(self, u):
         """Справочники для клиента: здания, юниты расы, науки и т.д."""
         return {
             "buildings": {bid: {k: v for k, v in b.items()} for bid, b in G.BUILDINGS.items()},
-            "units": G.units_for_race(u["race"]),
+            "units": G.units_for_race_full(u["race"]),
             "sciences": G.SCIENCES,
             "artifacts": G.ARTIFACTS,
             "religions": G.RELIGIONS,
             "races": G.RACES,
             "skills": G.GENERAL_SKILLS,
+            "formations": G.FORMATIONS,
+            "stances": G.STANCES,
+            "npc_levels": {lvl: {"guards": v["guards"], "loot": v["loot"]}
+                           for lvl, v in G.NPC_LEVELS.items()},
+            "daily": G.DAILY_REWARDS,
             "world_w": G.WORLD_W, "world_h": G.WORLD_H,
             "castle_grid": G.CASTLE_GRID, "lands_grid": G.LANDS_GRID,
             "smiles": G.SMILES,
             "xp_levels": G.GENERAL_XP_LEVEL,
+            "gold_finish_per_10min": G.GOLD_FINISH_PER_10MIN,
+            "gold_rename": G.GOLD_RENAME,
+            "merchant_rate": G.MERCHANT_RATE,
         }
 
     def _me(self, u):
@@ -116,10 +127,12 @@ class Api:
             "general": {
                 "xp": u["gen_xp"], "level": G.general_level(u["gen_xp"]),
                 "points": u["gen_skill_points"],
+                "wounded_until": u["wounded_until"],
                 "skills": {"assault": u["gen_assault"], "shield": u["gen_shield"],
                            "logistics": u["gen_logistics"], "plunder": u["gen_plunder"]},
             },
             "wins": u["wins"], "losses": u["losses"], "raided": u["raided"],
+            "npc_wins": u["npc_wins"], "daily_streak": u["daily_streak"],
             "sciences": sci, "artifacts": arts,
             "points": E.user_points(u["id"]),
             "protected": (time.time() - u["created"]) < G.PROTECT_HOURS * 3600,
@@ -135,7 +148,7 @@ class Api:
             used, cap = E.population(cs["id"])
             castles.append({
                 "id": cs["id"], "name": cs["name"], "x": cs["x"], "y": cs["y"],
-                "capital": bool(cs["is_capital"]),
+                "capital": bool(cs["is_capital"]), "stance": cs["stance"],
                 "res": {r: int(cs[r]) for r in G.RESOURCES},
                 "prod": {k: round(v, 1) for k, v in E.hourly_production(cs).items()},
                 "cap": E.castle_capacity(cs["id"]),
@@ -150,10 +163,11 @@ class Api:
                     "SELECT id, unit, count, done_at FROM train_queue WHERE castle_id=?", (cs["id"],))],
             })
         marches = [dict(r) for r in db.conn().execute(
-            "SELECT id, kind, from_castle, to_x, to_y, units, cargo, arrive_at FROM marches "
+            "SELECT id, kind, from_castle, to_x, to_y, units, cargo, meta, arrive_at FROM marches "
             "WHERE owner_id=? ORDER BY arrive_at", (uid,))]
         for mm in marches:
             mm["units"] = json.loads(mm["units"]); mm["cargo"] = json.loads(mm["cargo"])
+            mm["meta"] = json.loads(mm["meta"] or "{}")
         incoming = []
         my_cids = [cs["id"] for cs in E.user_castles(uid)]
         if my_cids:
@@ -169,7 +183,7 @@ class Api:
                     inc["units"] = json.loads(r["units"])
                 incoming.append(inc)
         sciq = [dict(r) for r in db.conn().execute(
-            "SELECT sid, to_level, done_at FROM sci_queue WHERE user_id=?", (uid,))]
+            "SELECT id, sid, to_level, done_at FROM sci_queue WHERE user_id=?", (uid,))]
         unread = db.conn().execute(
             "SELECT (SELECT COUNT(*) FROM mail WHERE to_id=? AND unread=1 AND del_to=0) AS m, "
             "(SELECT COUNT(*) FROM reports WHERE user_id=? AND unread=1) AS r, "
@@ -252,7 +266,7 @@ class Api:
         if not castle or castle["user_id"] != client.user_id:
             return _err("Не ваш замок")
         u = E.get_user(client.user_id)
-        units = G.units_for_race(u["race"])
+        units = G.units_for_race_full(u["race"])
         info = units.get(unit)
         if not info or count < 1 or count > 500:
             return _err("Неверный юнит или количество")
@@ -298,10 +312,15 @@ class Api:
         if not units:
             return _err("Выберите войска")
         u = E.get_user(client.user_id)
-        race_units = G.units_for_race(u["race"])
+        race_units = G.units_for_race_full(u["race"])
         for un in units:
             if un not in race_units:
                 return _err("Чужие юниты")
+        meta = {}
+        if m.get("formation") in G.FORMATIONS:
+            meta["formation"] = m["formation"]
+        if m.get("general"):
+            meta["general"] = True
 
         if kind == "expedition":
             if E.building_level(cid, "expedition") < 1:
@@ -323,13 +342,22 @@ class Api:
             db.conn().commit()
             return {"ok": True, "march": mid}
 
-        # походы на замок
+        # походы на замок или руины
         target = None
         if m.get("target_castle"):
             target = E.get_castle(m["target_castle"])
         elif m.get("x") is not None:
             target = db.conn().execute("SELECT * FROM castles WHERE x=? AND y=?",
                                        (int(m["x"]), int(m["y"]))).fetchone()
+        if not target and kind in ("attack", "raid") and m.get("x") is not None:
+            # руины — нейтральная цель без замка
+            cell = db.conn().execute("SELECT * FROM world_cells WHERE x=? AND y=?",
+                                     (int(m["x"]), int(m["y"]))).fetchone()
+            if cell and cell["npc"]:
+                mid, err = E.send_march(kind, cid, int(m["x"]), int(m["y"]), units, meta=meta)
+                if err: return _err(err)
+                db.conn().commit()
+                return {"ok": True, "march": mid}
         if not target:
             return _err("Цель не найдена")
         if target["id"] == cid:
@@ -342,9 +370,11 @@ class Api:
             if (time.time() - tgt_user["created"]) < G.PROTECT_HOURS * 3600:
                 return _err("Игрок под защитой новичка")
             if (time.time() - u["created"]) < G.PROTECT_HOURS * 3600 and kind != "spy":
-                return _err("Вы под защитой — атака снимет её досрочно? Пока нельзя")
+                return _err("Вы под защитой новичка — она не позволяет нападать")
             if u["alliance_id"] and u["alliance_id"] == tgt_user["alliance_id"]:
                 return _err("Нельзя атаковать соальянсовца")
+            if E.alliances_nap(u["alliance_id"], tgt_user["alliance_id"]) and kind != "spy":
+                return _err("С этим альянсом заключён пакт о ненападении")
             if kind == "spy" and not any(race_units[un].get("spy") for un in units):
                 return _err("Нужны разведчики")
         cargo = None
@@ -370,7 +400,7 @@ class Api:
                 E.add_report(tgt_user["id"], "system", f"Подарок от {u['name']}",
                              {"cargo": cargo, "message": m.get("message") or ""})
         mid, err = E.send_march(kind, cid, target["x"], target["y"], units,
-                                cargo=cargo, to_cid=target["id"])
+                                cargo=cargo, to_cid=target["id"], meta=meta)
         if err:
             return _err(err)
         db.conn().commit()
@@ -385,16 +415,16 @@ class Api:
         home = E.get_castle(row["from_castle"])
         u = E.get_user(client.user_id)
         units = json.loads(row["units"])
-        progress = 1.0  # упрощённо: возврат займёт столько же, сколько уже прошли
+        # армия прошла elapsed = total - remaining; ровно столько же идти назад
         sp = E.march_speed(units, u)
-        gone = max(5, row["arrive_at"] - time.time())
         total = E.travel_seconds(home["x"], home["y"], row["to_x"], row["to_y"], sp)
-        back = max(5, total - gone)
+        remaining = max(0.0, row["arrive_at"] - time.time())
+        back = max(5.0, total - remaining)
         c.execute("DELETE FROM marches WHERE id=?", (row["id"],))
-        c.execute("INSERT INTO marches(kind, from_castle, to_castle, to_x, to_y, units, cargo, arrive_at, owner_id) "
-                  "VALUES('return',?,?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO marches(kind, from_castle, to_castle, to_x, to_y, units, cargo, meta, arrive_at, owner_id) "
+                  "VALUES('return',?,?,?,?,?,?,?,?,?)",
                   (row["from_castle"], None, home["x"], home["y"], row["units"], row["cargo"],
-                   time.time() + back, client.user_id))
+                   row["meta"], time.time() + back, client.user_id))
         c.commit()
         return {"ok": True}
 
@@ -759,9 +789,18 @@ class Api:
             for r in c.execute("SELECT i.user_id, u.name FROM ally_invites i JOIN users u ON u.id=i.user_id "
                                "WHERE i.alliance_id=?", (aid,)):
                 invites.append({"id": r["user_id"], "name": r["name"]})
+        relations = []
+        for r in c.execute("SELECT * FROM ally_relations WHERE a=? OR b=?", (aid, aid)):
+            other_id = r["b"] if r["a"] == aid else r["a"]
+            oa = c.execute("SELECT id, name, tag FROM alliances WHERE id=?", (other_id,)).fetchone()
+            if oa:
+                relations.append({"id": oa["id"], "name": oa["name"], "tag": oa["tag"],
+                                  "status": r["status"],
+                                  "by_us": r["started_by"] == aid})
         return {"ok": True, "alliance": {"id": a["id"], "name": a["name"], "tag": a["tag"],
                                          "about": a["about"], "leader_id": a["leader_id"],
-                                         "members": members, "points": total, "invites": invites}}
+                                         "members": members, "points": total, "invites": invites,
+                                         "relations": relations}}
 
     def cmd_ally_invite(self, client, m):
         u = E.get_user(client.user_id)
@@ -910,6 +949,10 @@ class Api:
         if u["losses"] + u["wins"] >= 20 and u["wins"] > u["losses"]:
             medals.append({"kind": "defense", "grade": min(2, u["wins"] // 100)})
         if pts >= 2000: medals.append({"kind": "economy", "grade": min(2, pts // 20000)})
+        # заслуженные медали (еженедельные итоги и т.п.) — поверх вычисляемых
+        for r in c.execute("SELECT kind, grade FROM user_medals WHERE user_id=?", (u["id"],)):
+            medals = [x for x in medals if x["kind"] != r["kind"]]
+            medals.append({"kind": r["kind"], "grade": r["grade"]})
         return {"ok": True, "profile": {
             "id": u["id"], "name": u["name"], "race": u["race"], "motto": u["motto"],
             "created": u["created"], "online": (time.time() - u["last_seen"]) < 120,
@@ -963,6 +1006,150 @@ class Api:
             if u:
                 out.append(_user_brief(u))
         return {"ok": True, "players": out}
+
+    # ---------------- задания ----------------
+    def cmd_quests(self, client, m):
+        return {"ok": True, "quests": E.quest_list(client.user_id)}
+
+    def cmd_quest_claim(self, client, m):
+        reward, err = E.quest_claim(client.user_id, m.get("qid"))
+        if err:
+            return _err(err)
+        db.conn().commit()
+        return {"ok": True, "reward": reward}
+
+    # ---------------- оборона и золото ----------------
+    def cmd_stance(self, client, m):
+        cid, stance = m.get("castle"), m.get("stance")
+        castle = E.get_castle(cid)
+        if not castle or castle["user_id"] != client.user_id:
+            return _err("Не ваш замок")
+        if stance not in G.STANCES:
+            return _err("Нет такой стойки")
+        db.conn().execute("UPDATE castles SET stance=? WHERE id=?", (stance, cid))
+        db.conn().commit()
+        return {"ok": True}
+
+    def cmd_finish(self, client, m):
+        """Ускорение за золото: достроить/дотренировать/доисследовать сейчас."""
+        kind, qid = m.get("kind"), m.get("id")
+        c = db.conn()
+        table = {"build": "build_queue", "train": "train_queue", "sci": "sci_queue"}.get(kind)
+        if not table:
+            return _err("Неверный тип")
+        row = c.execute(f"SELECT * FROM {table} WHERE id=?", (qid,)).fetchone()
+        if not row:
+            return _err("Очередь не найдена")
+        if kind == "sci":
+            if row["user_id"] != client.user_id:
+                return _err("Не ваше исследование")
+        else:
+            castle = E.get_castle(row["castle_id"])
+            if not castle or castle["user_id"] != client.user_id:
+                return _err("Не ваш замок")
+        remaining = max(0.0, row["done_at"] - time.time())
+        cost = max(1, int((remaining + 599) // 600)) * G.GOLD_FINISH_PER_10MIN
+        u = E.get_user(client.user_id)
+        if u["gold"] < cost:
+            return _err(f"Нужно {cost} золота")
+        c.execute("UPDATE users SET gold=gold-? WHERE id=?", (cost, client.user_id))
+        c.execute(f"UPDATE {table} SET done_at=? WHERE id=?", (time.time(), qid))
+        c.commit()
+        return {"ok": True, "gold_spent": cost}
+
+    def cmd_rename_castle(self, client, m):
+        cid = m.get("castle")
+        name = (m.get("name") or "").strip()
+        castle = E.get_castle(cid)
+        if not castle or castle["user_id"] != client.user_id:
+            return _err("Не ваш замок")
+        if not (2 <= len(name) <= 24):
+            return _err("Имя 2-24 символа")
+        c = db.conn()
+        u = E.get_user(client.user_id)
+        if u["gold"] < G.GOLD_RENAME:
+            return _err(f"Нужно {G.GOLD_RENAME} золота")
+        c.execute("UPDATE users SET gold=gold-? WHERE id=?", (G.GOLD_RENAME, client.user_id))
+        c.execute("UPDATE castles SET name=? WHERE id=?", (name, cid))
+        c.commit()
+        return {"ok": True}
+
+    def cmd_merchant(self, client, m):
+        """НПЦ-купец: гарантированный обмен 2:1 с дневным лимитом от уровня рынка."""
+        cid = m.get("castle")
+        castle = E.get_castle(cid)
+        if not castle or castle["user_id"] != client.user_id:
+            return _err("Не ваш замок")
+        mlvl = E.building_level(cid, "market")
+        if mlvl < 1:
+            return _err("Постройте Рынок")
+        give, want = m.get("give"), m.get("want")
+        amount = int(m.get("amount") or 0)   # сколько хотим получить
+        if give not in G.RESOURCES or want not in G.RESOURCES or give == want:
+            return _err("Неверные ресурсы")
+        if amount < 1:
+            return _err("Неверное количество")
+        c = db.conn()
+        u = E.get_user(client.user_id)
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        used = u["merchant_used"] if u["merchant_day"] == today else 0
+        limit = mlvl * G.MERCHANT_DAILY_PER_MARKET
+        if used + amount > limit:
+            return _err(f"Лимит купца на сегодня: осталось {max(0, limit - used)}")
+        pay = int(amount * G.MERCHANT_RATE)
+        if not E.spend(cid, {give: pay}):
+            return _err(f"Нужно {pay} ({give})")
+        E.update_castle(cid)
+        cap = E.castle_capacity(cid)
+        c.execute(f"UPDATE castles SET {want}=MIN(?, {want}+?) WHERE id=?", (cap, amount, cid))
+        c.execute("UPDATE users SET merchant_day=?, merchant_used=? WHERE id=?",
+                  (today, used + amount, client.user_id))
+        c.commit()
+        return {"ok": True, "left": limit - used - amount}
+
+    # ---------------- дипломатия альянсов ----------------
+    def cmd_ally_diplomacy(self, client, m):
+        """action: war | nap | peace; target: id альянса."""
+        u = E.get_user(client.user_id)
+        if not u["alliance_id"] or u["alliance_rank"] < 2:
+            return _err("Только глава альянса")
+        target = m.get("target")
+        c = db.conn()
+        other = c.execute("SELECT * FROM alliances WHERE id=?", (target,)).fetchone()
+        if not other or other["id"] == u["alliance_id"]:
+            return _err("Альянс не найден")
+        a, b = sorted([u["alliance_id"], other["id"]])
+        cur = c.execute("SELECT * FROM ally_relations WHERE a=? AND b=?", (a, b)).fetchone()
+        action = m.get("action")
+        my = c.execute("SELECT * FROM alliances WHERE id=?", (u["alliance_id"],)).fetchone()
+        members = [r["id"] for r in c.execute(
+            "SELECT id FROM users WHERE alliance_id IN (?, ?)", (a, b))]
+        if action == "war":
+            c.execute("INSERT INTO ally_relations(a, b, status, started_by, created) VALUES(?,?,?,?,?) "
+                      "ON CONFLICT(a, b) DO UPDATE SET status='war', started_by=?, created=?",
+                      (a, b, "war", u["alliance_id"], time.time(), u["alliance_id"], time.time()))
+            for uid in members:
+                E.add_report(uid, "system", f"⚔ Война: {my['name']} и {other['name']}!",
+                             {"text": "Опыт в боях против врага +25%, битвы попадают в Зал славы."})
+                self.hub.notify(uid, {"t": "war", "text": f"Война альянсов: [{my['tag']}] против [{other['tag']}]!"})
+        elif action == "nap":
+            if cur and cur["status"] == "war" and cur["started_by"] != u["alliance_id"]:
+                return _err("Сначала пусть агрессор предложит мир")
+            c.execute("INSERT INTO ally_relations(a, b, status, started_by, created) VALUES(?,?,?,?,?) "
+                      "ON CONFLICT(a, b) DO UPDATE SET status='nap', started_by=?, created=?",
+                      (a, b, "nap", u["alliance_id"], time.time(), u["alliance_id"], time.time()))
+            for uid in members:
+                E.add_report(uid, "system", f"🕊 Пакт о ненападении: {my['name']} и {other['name']}", {})
+        elif action == "peace":
+            if not cur:
+                return _err("Отношений нет")
+            c.execute("DELETE FROM ally_relations WHERE a=? AND b=?", (a, b))
+            for uid in members:
+                E.add_report(uid, "system", f"Мир: {my['name']} и {other['name']} — нейтралитет", {})
+        else:
+            return _err("Неверное действие")
+        c.commit()
+        return {"ok": True}
 
     # ---------------- маршрутизация ----------------
     def handle(self, client, m):

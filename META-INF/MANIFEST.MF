@@ -1,0 +1,11 @@
+Manifest-Version: 1.0
+Ant-Version: Apache Ant 1.6.5
+MIDlet-Vendor: Fenix-Soft
+MIDlet-Version: 2.6
+MIDlet-1: ThirdWorld, /ico.png, com.fenix.main.Main
+MicroEdition-Configuration: CLDC-1.0
+Created-By: 1.6.0-b105 (Sun Microsystems Inc.)
+MIDlet-Icon: /ico.png
+MIDlet-Name: ThirdWorld
+MicroEdition-Profile: MIDP-2.0
+
